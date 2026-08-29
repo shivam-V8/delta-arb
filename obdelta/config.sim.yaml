@@ -1,0 +1,74 @@
+# ============================================================
+# obdelta — Order Book Delta scalping engine (Binance USDT-M)
+# Everything tunable lives here. No magic numbers in code.
+# ============================================================
+
+exchange:
+  venue: binance_futures
+  ws_base: "ws://127.0.0.1:8765"      # local mock exchange (sim/mock_exchange.py)
+  rest_base: "http://127.0.0.1:8766"   # local mock exchange (sim/mock_exchange.py)
+  symbols: ["btcusdt"]          # lowercase, list — engine runs one strategy instance per symbol
+  depth_levels: 20              # levels to maintain locally for multi-level OFI
+  depth_speed_ms: 100           # 100 | 250 | 500 (Binance futures diff stream speed)
+
+signals:
+  # --- Order Flow Imbalance (Cont-Kukanov-Stoikov) ---
+  ofi:
+    levels: 5                   # top-M levels for multi-level OFI (1 = classic L1 OFI)
+    level_decay: 0.6            # weight of level i = level_decay^i (integrated-OFI proxy, no PCA online)
+    depth_normalize: true       # divide by rolling avg depth at those levels (stabilizes beta)
+    bar_ms: 1000                # OFI aggregation bar
+    z_window_bars: 300          # rolling window (bars) for z-score
+
+  # --- Queue imbalance & microprice ---
+  book:
+    imbalance_smooth_ms: 500    # EMA half-life for L1 imbalance
+    microprice_mode: weighted   # weighted | stoikov (stoikov needs offline-fitted g(I,S) table)
+
+  # --- CVD (trade-side delta, from aggTrade aggressor flag) ---
+  cvd:
+    bar_ms: 1000
+    slope_window_bars: 30       # bars used for CVD slope / divergence detection
+    z_window_bars: 300
+
+  # --- Regime filter ---
+  regime:
+    vol_window_s: 60            # realized vol lookback (mid returns)
+    vol_min_bps: 1.0            # below this per-min vol: dead market, no trades
+    vol_max_bps: 25.0           # above this: too fast, stand down (cascade conditions)
+
+strategy:
+  # Which rule set is live. Add new modes in strategy.py, switch here.
+  mode: ofi_momentum            # ofi_momentum | ofi_reversion | cvd_divergence
+  ofi_momentum:
+    entry_ofi_z: 2.0            # enter when |ofi_z| >= this
+    confirm_cvd_z: 0.5          # CVD z must agree in sign by at least this (0 = no confirm)
+    min_signal_agree: true      # require OFI and CVD same sign
+  ofi_reversion:
+    entry_ofi_z: 2.5            # fade when OFI extreme but price stalled
+    max_price_move_bps: 2.0     # price must have moved LESS than this over the OFI bar (absorption)
+  cvd_divergence:
+    lookback_bars: 30
+    min_price_new_extreme_bps: 3.0
+    min_cvd_shortfall_z: 1.0    # CVD failing to confirm by this many z
+
+execution:
+  paper: true                   # ALWAYS start true. Live path is stubbed until validated.
+  order_type: taker             # taker | maker_join (maker fill sim is optimistic — see README)
+  size_usd: 200
+  take_profit_bps: 6
+  stop_loss_bps: 4
+  time_stop_s: 45               # flat if neither barrier hit (triple-barrier style exits)
+  cooldown_s: 10                # min seconds between entries
+  max_position: 1               # concurrent positions per symbol
+  fees_bps:
+    taker: 5.0                  # Binance USDT-M base tier 0.05% — set YOUR tier
+    maker: 2.0                  # 0.02% base tier
+
+recorder:
+  enabled: true                 # log every signal bar → data/ for offline validation (Stage 1)
+  out_dir: "data"
+  flush_every_bars: 60
+
+log:
+  level: INFO                   # DEBUG for full event stream
